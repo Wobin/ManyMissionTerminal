@@ -1,7 +1,7 @@
 --[[
 Name: Many Mission Terminal
 Author: Wobin
-Date: 31/10/2026
+Date: 03/12/2026
 Repository: https://github.com/Wobin/ManyMissionTerminal
 --]]
 
@@ -65,6 +65,11 @@ local refresh_now = Missions.refresh_now
 local show_all_missions = false
 local use_archive = false
 local notify_skips = true
+local region_rotation = false
+local region_max_ping = 190
+local region_dwell = 8
+local region_hold = true
+local region_in_notice = true
 local expanded_map
 local expanded_ids = {}
 local layout_dirty = false
@@ -121,6 +126,12 @@ local function refresh_settings()
 	show_all_missions = mod:get("show_all_missions") == true
 	use_archive = mod:get("use_archive") == true
 	notify_skips = mod:get("notify_skips") == true
+	region_rotation = mod:get("region_rotation") == true
+	region_max_ping = tonumber(mod:get("region_max_ping")) or 190
+	region_dwell = tonumber(mod:get("region_dwell")) or 8
+	region_hold = mod:get("region_hold") ~= false
+	region_in_notice = mod:get("region_in_notice") ~= false
+	mod.debug_logging = mod:get("debug_logging") == true
 end
 
 local function board_is_open()
@@ -420,6 +431,12 @@ mod.on_all_mods_loaded = function ()
 		event_only = Filters.event_only_active,
 		search_forever = Filters.follow_filters,
 		squad_exempt = Filters.squad_exempt,
+		rotation = function ()
+			return region_rotation, region_max_ping, region_dwell, region_hold
+		end,
+		show_region = function ()
+			return region_in_notice
+		end,
 	})
 end
 

@@ -128,7 +128,9 @@ local function fetch_archive(logic)
 		archive_failures = archive_failures + 1
 		archive_retry_at = archive_fetched_at + archive_backoff()
 
-		mod:dump(error_data, "mmt_archive_fetch_error", 2)
+		if mod.debug_logging then
+			mod:dump(error_data, "mmt_archive_fetch_error", 2)
+		end
 	end)
 end
 

@@ -6,6 +6,14 @@ local PartyConstants = require("scripts/settings/network/party_constants")
 local DECIDE_TIMEOUT = 4
 local REQUEUE_DELAY = 1.5
 local REQUEUE_LIMIT = 8
+local ROTATE_CANCEL_WINDOW = 2
+local ROTATE_REQUEUE_TIMEOUT = 5
+
+local function log(...)
+	if mod.debug_logging then
+		mod:info(...)
+	end
+end
 
 local Intercept = {}
 
@@ -29,9 +37,153 @@ local requeue_at
 local requeue_count = 0
 local unarmed_session
 local rejected_sessions = {}
+local rotation_fn
+local reef_list = {}
+local reef_index = 1
+local reef_generation = 0
+local search_started_at
+local seen_matchmaking = false
+local last_cancel_at
+local own_requeue = false
+local rotate_in_flight = false
+local rotate_requeue_deadline
+local last_rotate_at
+local pending_cancel_notice
+local pending_cancel_at
+local show_region_fn
+local reef_pings = {}
+local display_reef
+local holding = false
+local restart_cycle = false
+local display_code
 
 local function now()
 	return Managers.time and Managers.time:time("main") or 0
+end
+
+local function rotation_settings()
+	if rotation_fn == nil then
+		return false
+	end
+
+	return rotation_fn()
+end
+
+local function reef_label(reef)
+	local mappings = require("scripts/settings/backend/region_localization")
+	local key = mappings[reef]
+
+	return key and Localize(key) or tostring(reef)
+end
+
+local function clear_rotation()
+	table.clear(reef_list)
+
+	reef_index = 1
+	reef_generation = reef_generation + 1
+	search_started_at = nil
+	seen_matchmaking = false
+	rotate_in_flight = false
+	rotate_requeue_deadline = nil
+	holding = false
+	restart_cycle = false
+end
+
+local function load_reef_pings(on_loaded)
+	local data_service = Managers.data_service
+	local region_latency = data_service and data_service.region_latency
+
+	if not region_latency then
+		return
+	end
+
+	region_latency:get_region_latencies():next(function (region_latencies)
+		if type(region_latencies) ~= "table" then
+			return
+		end
+
+		local best = {}
+
+		for i = 1, #region_latencies do
+			local entry = region_latencies[i]
+			local latency = entry.latency
+			local reefs = entry.reefs
+
+			if type(latency) == "number" and latency >= 0 and type(reefs) == "table" then
+				for j = 1, #reefs do
+					local name = reefs[j]
+
+					if not best[name] or latency < best[name] then
+						best[name] = latency
+					end
+				end
+			end
+		end
+
+		reef_pings = best
+
+		if on_loaded then
+			on_loaded(best)
+		end
+	end):catch(function ()
+		log("intercept:region latencies unavailable")
+	end)
+end
+
+local function build_reef_list(first_reef, max_ping)
+	clear_rotation()
+
+	reef_list[1] = first_reef
+
+	local generation = reef_generation
+
+	load_reef_pings(function (best)
+		if generation ~= reef_generation then
+			return
+		end
+
+		local names = {}
+
+		for name, latency in pairs(best) do
+			if name ~= first_reef and latency <= max_ping then
+				names[#names + 1] = name
+			end
+		end
+
+		table.sort(names, function (a, b)
+			if best[a] ~= best[b] then
+				return best[a] < best[b]
+			end
+
+			return a < b
+		end)
+
+		for i = 1, #names do
+			reef_list[#reef_list + 1] = names[i]
+		end
+	end)
+end
+
+local function region_suffix()
+	if not display_reef or display_reef == "" then
+		return nil
+	end
+
+	local pi = Managers.party_immaterium
+	local game_state = pi and pi:party_game_state()
+	local params = game_state and game_state.params
+
+	if not params or params.backend_mission_id ~= display_code then
+		return nil
+	end
+
+	local ping = reef_pings[display_reef]
+
+	if ping then
+		return string.format(" - %s (%d ms)", reef_label(display_reef), ping)
+	end
+
+	return " - " .. reef_label(display_reef)
 end
 
 local function party()
@@ -114,7 +266,7 @@ end
 local function join_unchecked(why)
 	decision = "join"
 
-	mod:info("intercept: %s, joining unchecked", why)
+	log("intercept:%s, joining unchecked", why)
 
 	if notify_skips_fn == nil or notify_skips_fn() then
 		mod:notify(mod:localize("intercept_unchecked"))
@@ -185,7 +337,7 @@ local function decide(sid)
 
 		reject_detail = label
 
-		mod:info("intercept: %s %s [%s] backfill=%s - %s", verdict, tostring(mission.map),
+		log("intercept:%s %s [%s] backfill=%s - %s", verdict, tostring(mission.map),
 			tostring(mission.circumstance), tostring(payload.backfill), tostring(why))
 
 		if backfill_blocked or event_blocked or excluded then
@@ -205,7 +357,9 @@ local function decide(sid)
 
 		join_unchecked("fetch failed")
 
-		mod:dump(error_data, "mmt_intercept_fetch_error", 2)
+		if mod.debug_logging then
+			mod:dump(error_data, "mmt_intercept_fetch_error", 2)
+		end
 	end)
 end
 
@@ -221,7 +375,7 @@ local function do_reject()
 	if not queue_code then
 		decision = "join"
 
-		mod:info("intercept: no captured queue code, joining rather than stranding")
+		log("intercept:no captured queue code, joining rather than stranding")
 
 		return false
 	end
@@ -263,7 +417,97 @@ local function do_reject()
 	return true
 end
 
+local function update_rotation()
+	if requeue_at then
+		return
+	end
+
+	local pi = party()
+
+	if not pi or not queue_code then
+		return
+	end
+
+	local state = pi:current_state()
+
+	if rotate_requeue_deadline then
+		if state == PartyConstants.State.none then
+			rotate_requeue_deadline = nil
+			own_requeue = true
+
+			pi:wanted_mission_selected(queue_code, queue_private, queue_reef)
+		elseif now() > rotate_requeue_deadline then
+			rotate_requeue_deadline = nil
+		end
+
+		return
+	end
+
+	if holding then
+		if state == PartyConstants.State.matchmaking then
+			local quickest = get_mod("quickest_play")
+
+			if quickest and quickest._start_t then
+				quickest._start_t = nil
+			end
+		end
+
+		return
+	end
+
+	if not search_started_at or rotate_in_flight then
+		return
+	end
+
+	if state ~= PartyConstants.State.matchmaking then
+		if seen_matchmaking then
+			search_started_at = nil
+		end
+
+		return
+	end
+
+	seen_matchmaking = true
+
+	local enabled, _, dwell = rotation_settings()
+
+	if not enabled or #reef_list < 2 or in_squad() or not is_quickplay() then
+		return
+	end
+
+	if now() - search_started_at < dwell then
+		return
+	end
+
+	local code = queue_code
+
+	search_started_at = nil
+	rotate_in_flight = true
+
+	pi:cancel_matchmaking():next(function ()
+		if not rotate_in_flight then
+			return
+		end
+
+		rotate_in_flight = false
+
+		if queue_code == code then
+			rotate_requeue_deadline = now() + ROTATE_REQUEUE_TIMEOUT
+		end
+	end)
+end
+
 function Intercept.update()
+	if pending_cancel_notice and now() >= pending_cancel_at then
+		local notice = pending_cancel_notice
+
+		pending_cancel_notice = nil
+
+		notice()
+	end
+
+	update_rotation()
+
 	if not requeue_at then
 		return
 	end
@@ -290,6 +534,8 @@ function Intercept.update()
 	end
 
 	requeue_at = nil
+	own_requeue = true
+	restart_cycle = true
 
 	pi:wanted_mission_selected(queue_code, queue_private, queue_reef)
 end
@@ -301,8 +547,15 @@ function Intercept.cancel()
 	queue_reef = nil
 	requeue_count = 0
 	unarmed_session = nil
+	last_cancel_at = nil
+	own_requeue = false
+	last_rotate_at = nil
+	pending_cancel_notice = nil
+	display_reef = nil
+	display_code = nil
 
 	table.clear(rejected_sessions)
+	clear_rotation()
 	clear_session()
 end
 
@@ -320,6 +573,13 @@ function Intercept.debug_state()
 		deadline_in = deadline and deadline - now() or nil,
 		requeue_in = requeue_at and requeue_at - now() or nil,
 		requeue_count = requeue_count,
+		rotation = rotation_settings(),
+		reef_list = reef_list,
+		reef_index = reef_index,
+		rotate_in = search_started_at and select(3, rotation_settings())
+			and select(3, rotation_settings()) - (now() - search_started_at) or nil,
+		rotate_in_flight = rotate_in_flight,
+		holding = holding,
 		rejected_sessions = rejected_sessions,
 		has_exclusions = has_exclusions_fn ~= nil and has_exclusions_fn(),
 		skip_backfill = skip_backfill_fn ~= nil and skip_backfill_fn(),
@@ -340,6 +600,8 @@ function Intercept.install(opts)
 	forever_fn = opts.search_forever
 	squad_exempt_fn = opts.squad_exempt
 	notify_skips_fn = opts.notify_skips
+	rotation_fn = opts.rotation
+	show_region_fn = opts.show_region
 
 	if installed then
 		return
@@ -348,13 +610,99 @@ function Intercept.install(opts)
 	installed = true
 
 	mod:hook(CLASS.PartyImmateriumManager, "wanted_mission_selected", function (func, self, backend_mission_id, private_session, reef)
+		local t = now()
+		local is_requeue = own_requeue or (last_cancel_at ~= nil and t - last_cancel_at < ROTATE_CANCEL_WINDOW)
+
+		own_requeue = false
+
 		if type(backend_mission_id) == "string" and string.sub(backend_mission_id, 1, 3) == "qp:" then
+			local enabled, max_ping = rotation_settings()
+
+			is_requeue = is_requeue and queue_code == backend_mission_id
+
+			if not enabled or in_squad() then
+				clear_rotation()
+			elseif not is_requeue then
+				build_reef_list(reef, max_ping)
+			elseif #reef_list > 1 then
+				local was_holding = holding
+
+				if restart_cycle then
+					reef_index = 1
+					holding = false
+				elseif not holding then
+					reef_index = reef_index % #reef_list + 1
+
+					if reef_index == 1 and select(4, rotation_settings()) then
+						holding = true
+					end
+				end
+
+				reef = reef_list[reef_index]
+				last_rotate_at = t
+				pending_cancel_notice = nil
+
+				if not was_holding and (notify_skips_fn == nil or notify_skips_fn()) then
+					local key = holding and "intercept_region_hold" or "intercept_region"
+
+					mod:notify((string.gsub(mod:localize(key), "{region}", reef_label(reef))))
+				end
+			end
+
+			restart_cycle = false
 			queue_code = backend_mission_id
 			queue_private = private_session
 			queue_reef = reef
+			search_started_at = t
+			seen_matchmaking = false
+			rotate_in_flight = false
+			rotate_requeue_deadline = nil
+		else
+			clear_rotation()
+		end
+
+		display_reef = reef
+		display_code = backend_mission_id
+
+		if next(reef_pings) == nil then
+			load_reef_pings()
 		end
 
 		return func(self, backend_mission_id, private_session, reef)
+	end)
+
+	mod:hook_safe(CLASS.PartyImmateriumManager, "cancel_matchmaking", function ()
+		last_cancel_at = now()
+		search_started_at = nil
+	end)
+
+	mod:hook(CLASS.PartyImmateriumManager, "_mission_matchmaking_aborted", function (func, self, reason)
+		if reason ~= "CANCELLED" or #reef_list < 2 or not rotation_settings() then
+			return func(self, reason)
+		end
+
+		local t = now()
+
+		if rotate_in_flight or rotate_requeue_deadline or (last_rotate_at ~= nil and t - last_rotate_at < ROTATE_CANCEL_WINDOW) then
+			return
+		end
+
+		pending_cancel_at = t + ROTATE_CANCEL_WINDOW
+		pending_cancel_notice = function ()
+			func(self, reason)
+		end
+	end)
+
+	mod:hook(CLASS.MatchmakingNotificationHandler, "_create_or_update_notification", function (func, self, texts)
+		if type(texts) == "table" and type(texts[2]) == "string" and (show_region_fn == nil or show_region_fn()) then
+			local suffix = region_suffix()
+
+			if suffix then
+				texts[2] = texts[2] .. suffix
+			end
+		end
+
+		return func(self, texts)
 	end)
 
 	mod:hook(CLASS.MechanismHub, "_retry_join", function (func, self, ...)
@@ -368,7 +716,7 @@ function Intercept.install(opts)
 			if skipped_sid and skipped_sid ~= unarmed_session then
 				unarmed_session = skipped_sid
 
-				mod:info("intercept: not armed for %s (qp=%s queue_code=%s exclusions=%s backfill_opt=%s)",
+				log("intercept:not armed for %s (qp=%s queue_code=%s exclusions=%s backfill_opt=%s)",
 					tostring(skipped_sid), tostring(is_quickplay()), tostring(queue_code),
 					tostring(has_exclusions_fn ~= nil and has_exclusions_fn()),
 					tostring(skip_backfill_fn ~= nil and skip_backfill_fn()))
@@ -389,7 +737,7 @@ function Intercept.install(opts)
 			session_id = sid
 			deadline = now() + DECIDE_TIMEOUT
 
-			mod:info("intercept: evaluating session %s", tostring(sid))
+			log("intercept:evaluating session %s", tostring(sid))
 			decide(sid)
 
 			return
@@ -425,7 +773,7 @@ function Intercept.install(opts)
 			session_id = sid
 			deadline = now() + DECIDE_TIMEOUT
 
-			mod:info("intercept: evaluating session %s (character select)", tostring(sid))
+			log("intercept:evaluating session %s (character select)", tostring(sid))
 			decide(sid)
 
 			return
