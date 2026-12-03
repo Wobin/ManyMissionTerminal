@@ -29,6 +29,11 @@ slots for.
   remembers what it rejected so the same mission is not retried. The Filters tab only changes what the
   board shows unless **Quickplay Follows Filters** is on. Screening is off by default while you are in a
   squad, because leaving the party to search again would break the squad up.
+- **Region and latency in the matchmaking notification.** The "looking for a mission" notification
+  names the region being searched and your latency to it.
+- **Quickplay region rotation.** Off by default. A solo Quickplay search that finds nothing moves to the
+  next region within a latency limit, nearest first, starting from the region chosen on the mission
+  board. The game searches one region at a time, so regions are searched in turn rather than together.
 - **Recently expired missions** stay joinable for a grace window and are listed under the live ones.
 - **Bookmarks.** If [Many More Try](https://www.nexusmods.com/warhammer40kdarktide/mods/376) is
   installed, missions you have saved with it are marked in the list.
@@ -58,6 +63,20 @@ In the mod options menu:
 - **Recently Expired** - include recently expired missions, which are still joinable for a while.
 - **Announce skipped Quickplay missions** - show a notification each time a mission is skipped, and
   why.
+- **Show region and latency in the matchmaking notification** - on by default. Applies to picked
+  missions as well as Quickplay. The region shown is the one being searched.
+- **Rotate Quickplay regions while searching solo** - off by default. Each region is searched for
+  **Seconds per region**, then the search is cancelled and restarted on the next region. A skipped
+  mission also moves the search on. Inactive while you have squad members, because each restart would
+  prompt the whole squad again. The cancel notification is hidden for these restarts.
+- **Maximum region latency (ms)** - default 190. Regions above this latency are left out of the
+  rotation. The region chosen on the mission board is always included.
+- **Seconds per region** - default 8.
+- **Hold the starting region after a full cycle** - on by default. When every region has been searched
+  once with no match, the search returns to the starting region and stays there without restarting, so
+  the matchmaker has time to start a new mission. Pressing Quickplay again starts a new cycle.
+- **Debug logging** - off by default. Writes matchmaking screening and fetch error details to the
+  console log.
 
 ## Requires
 
@@ -70,4 +89,6 @@ Other mods that rearrange the mission board (MissionGrid, StoryReplay, sorted_mi
 warns in-game if it detects one.
 
 Plays nicely with [Quickest Play](https://www.nexusmods.com/warhammer40kdarktide/mods/105) - when a
-mission is skipped, its auto-queue is cancelled first so the two do not fight over the party.
+mission is skipped, its auto-queue is cancelled first so the two do not fight over the party. With
+region rotation on, each Quickest Play restart also moves to the next region, and its restart is paused
+while the starting region is being held.
