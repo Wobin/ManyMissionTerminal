@@ -71,10 +71,17 @@ local function prune_exclusions(state)
 		known_side[EXCLUDE_SIDES[i]] = true
 	end
 
+	local known_type = {}
+	local types = Missions.mission_types()
+
+	for i = 1, #types do
+		known_type[types[i].key] = true
+	end
+
 	local dropped = 0
 
 	for group, entries in pairs(state) do
-		if group ~= "condition" and group ~= "map" and group ~= "announcer" and group ~= "side" then
+		if group ~= "condition" and group ~= "map" and group ~= "announcer" and group ~= "side" and group ~= "type" then
 			state[group] = nil
 			dropped = dropped + 1
 		else
@@ -83,6 +90,7 @@ local function prune_exclusions(state)
 					or group == "map" and MissionTemplates[key]
 					or group == "announcer" and known_announcer[key]
 					or group == "side" and known_side[key]
+					or group == "type" and known_type[key]
 
 				if not valid then
 					entries[key] = nil
@@ -239,6 +247,12 @@ function Filters.mission_excluded(mission)
 
 	if Filters.exclusion_enabled("map", mission.map) then
 		return true, "map " .. tostring(mission.map), map_display_name(mission.map)
+	end
+
+	local mission_type = Missions.mission_type(mission.map)
+
+	if mission_type and Filters.exclusion_enabled("type", mission_type) then
+		return true, "type " .. tostring(mission_type), Missions.mission_type_name(mission_type)
 	end
 
 	local side = mission.side_mission or mission.sideMission
@@ -400,6 +414,12 @@ end
 
 function Filters.passes_board(mission, ignore_state)
 	if not Filters.enabled("category", mission.category) then
+		return false
+	end
+
+	local mission_type = Missions.mission_type(mission.map)
+
+	if mission_type and not Filters.enabled("type", mission_type) then
 		return false
 	end
 

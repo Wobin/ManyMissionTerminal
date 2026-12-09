@@ -131,10 +131,22 @@ return {
 		["zh-tw"] = "瘟疫爆破者",
 	},
 	filter_group_category = {
+		en = "CATEGORY",
+		["zh-cn"] = "任务类别",
+		ru = "КАТЕГОРИЯ",
+		["zh-tw"] = "任務類別",
+	},
+	filter_group_type = {
 		en = "MISSION TYPE",
 		["zh-cn"] = "任务类型",
 		ru = "ТИП МИССИИ",
 		["zh-tw"] = "任務類型",
+	},
+	exclude_group_type = {
+		en = "SKIP MISSION TYPES",
+		["zh-cn"] = "跳过任务类型",
+		ru = "ПРОПУСКАТЬ ТИПЫ МИССИЙ",
+		["zh-tw"] = "跳過任務類型",
 	},
 	filter_group_condition = {
 		en = "CONDITIONS",

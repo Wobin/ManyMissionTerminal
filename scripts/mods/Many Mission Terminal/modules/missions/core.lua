@@ -1,5 +1,6 @@
 local mod = get_mod("Many Mission Terminal")
 local MissionTemplates = require("scripts/settings/mission/mission_templates")
+local MissionTypes = require("scripts/settings/mission/mission_types")
 local MissionObjectiveTemplates = require("scripts/settings/mission_objective/mission_objective_templates")
 local MissionGiverVoSettings = require("scripts/settings/dialogue/mission_giver_vo_settings")
 local DialogueSpeakerVoiceSettings = require("scripts/settings/dialogue/dialogue_speaker_voice_settings")
@@ -109,6 +110,7 @@ end
 
 local DEFAULT_GIVER = "sergeant_a"
 local announcer_rows
+local mission_type_rows
 
 local function giver_key(profile)
 	local speaker = profile and DialogueSpeakerVoiceSettings[profile]
@@ -174,6 +176,51 @@ end
 local function board_eligible(template)
 	return not template.not_available_on_mission_board
 		and not C.EXCLUDE_MISSION_TYPES[template.mission_type]
+end
+
+local function mission_type(map)
+	local template = MissionTemplates[map]
+
+	return template and template.mission_type
+end
+
+local function mission_type_name(key)
+	local settings = MissionTypes[key]
+
+	return settings and settings.name and Localize(settings.name) or key
+end
+
+local function mission_types()
+	if mission_type_rows then
+		return mission_type_rows
+	end
+
+	mission_type_rows = {}
+
+	local seen = {}
+
+	for _, template in pairs(MissionTemplates) do
+		local key = template.mission_type
+
+		if key and not seen[key] and MissionTypes[key] and board_eligible(template) then
+			seen[key] = true
+			mission_type_rows[#mission_type_rows + 1] = {
+				key = key,
+				label = mission_type_name(key),
+				index = MissionTypes[key].index or math.huge,
+			}
+		end
+	end
+
+	table.sort(mission_type_rows, function (a, b)
+		if a.index ~= b.index then
+			return a.index < b.index
+		end
+
+		return a.label < b.label
+	end)
+
+	return mission_type_rows
 end
 
 local function announcers()
@@ -242,4 +289,7 @@ return {
 	map_display_name = map_display_name,
 	side_display_name = side_display_name,
 	side_key = side_key,
+	mission_type = mission_type,
+	mission_type_name = mission_type_name,
+	mission_types = mission_types,
 }

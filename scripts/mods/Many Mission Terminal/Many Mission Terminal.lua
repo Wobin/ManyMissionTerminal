@@ -1,7 +1,7 @@
 --[[
 Name: Many Mission Terminal
 Author: Wobin
-Date: 03/12/2026
+Date: 09/12/2026
 Repository: https://github.com/Wobin/ManyMissionTerminal
 --]]
 

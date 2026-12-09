@@ -126,6 +126,21 @@ function FilterRows.build_exclusions(rows, open)
 
 	add_group("exclude_group_mission", maps)
 
+	local types = {}
+	local type_source = Missions.mission_types()
+
+	for i = 1, #type_source do
+		types[#types + 1] = {
+			kind = "row",
+			exclusion = true,
+			group = "type",
+			key = type_source[i].key,
+			label = type_source[i].label,
+		}
+	end
+
+	add_group("exclude_group_type", types)
+
 	local announcers = {}
 	local source = Missions.announcers()
 
@@ -176,6 +191,7 @@ function FilterRows.build_filters(rows, logic, open)
 	end
 
 	local seen_category = {}
+	local seen_type = {}
 	local seen_condition = {}
 	local seen_side = {}
 	local seen_expired = false
@@ -186,6 +202,12 @@ function FilterRows.build_filters(rows, logic, open)
 		if logic:_mission_passes_all_filters(mission, page_filter) then
 			if mission.category then
 				seen_category[mission.category] = true
+			end
+
+			local mission_type = Missions.mission_type(mission.map)
+
+			if mission_type then
+				seen_type[mission_type] = true
 			end
 
 			local conditions = Filters.conditions_for_circumstance(mission.circumstance)
@@ -255,6 +277,24 @@ function FilterRows.build_filters(rows, logic, open)
 	end
 
 	add_group("filter_group_category", categories)
+
+	local types = {}
+	local type_source = Missions.mission_types()
+
+	for i = 1, #type_source do
+		local entry = type_source[i]
+
+		if seen_type[entry.key] then
+			types[#types + 1] = {
+				kind = "row",
+				group = "type",
+				key = entry.key,
+				label = entry.label,
+			}
+		end
+	end
+
+	add_group("filter_group_type", types)
 	add_group("filter_group_condition", conditions)
 
 	local sides = {}
