@@ -1,7 +1,7 @@
 --[[
 Name: Many Mission Terminal
 Author: Wobin
-Date: 09/12/2026
+Date: 12/12/2026
 Repository: https://github.com/Wobin/ManyMissionTerminal
 --]]
 
@@ -425,6 +425,7 @@ mod.on_all_mods_loaded = function ()
 			return Filters.exclusion_count() > 0 or Filters.follow_filters()
 		end,
 		skip_backfill = Filters.skip_backfill,
+		skip_solo = Filters.skip_solo,
 		notify_skips = function ()
 			return notify_skips
 		end,
@@ -452,6 +453,18 @@ mod:add_global_localize_strings({
 		["zh-cn"] = "快速游戏若匹配到已在进行中的任务，将退出并重新搜索。",
 		ru = "Если быстрая игра подберёт уже идущую миссию, поиск начнётся заново.",
 		["zh-tw"] = "快速遊戲若匹配到已在進行中的任務，將退出並重新搜尋。",
+	},
+	loc_mmterm_skip_solo = {
+		en = "Skip Empty Lobbies",
+		["zh-cn"] = "跳过无人房间",
+		ru = "Пропускать пустые лобби",
+		["zh-tw"] = "跳過無人房間",
+	},
+	loc_mmterm_skip_solo_desc = {
+		en = "Quickplay will leave and search again if it matches you into a mission with no other players. The search stops after 8 attempts.",
+		["zh-cn"] = "快速游戏若匹配到没有其他玩家的任务，将退出并重新搜索。尝试 8 次后停止搜索。",
+		ru = "Если быстрая игра подберёт миссию без других игроков, поиск начнётся заново. После 8 попыток поиск останавливается.",
+		["zh-tw"] = "快速遊戲若匹配到沒有其他玩家的任務，將退出並重新搜尋。嘗試 8 次後停止搜尋。",
 	},
 	loc_mmterm_event_only = {
 		en = "Only Play Event Missions",
@@ -507,6 +520,20 @@ mod:hook(CLASS.ViewElemenMissionBoardOptions, "present", function (func, self, p
 			end,
 		}
 		presentation_data[#presentation_data + 1] = {
+			display_name = "loc_mmterm_skip_solo",
+			id = "mmterm_skip_solo",
+			tooltip_text = "loc_mmterm_skip_solo_desc",
+			widget_type = "checkbox",
+			start_value = Filters.skip_solo(),
+			get_function = function ()
+				return Filters.skip_solo()
+			end,
+			on_activated = function (value)
+				Filters.set_skip_solo(value)
+				Intercept.cancel()
+			end,
+		}
+		presentation_data[#presentation_data + 1] = {
 			display_name = "loc_mmterm_event_only",
 			id = "mmterm_event_only",
 			tooltip_text = "loc_mmterm_event_only_desc",
@@ -551,6 +578,25 @@ mod:hook(CLASS.ViewElemenMissionBoardOptions, "present", function (func, self, p
 	end
 
 	return func(self, presentation_data)
+end)
+
+mod:hook_safe(CLASS.ViewElemenMissionBoardOptions, "_handle_input", function (self)
+	local grid = self._grid
+	local bar = grid and grid._scrollbar_widget
+	local content = bar and bar.content
+
+	if not content or type(content.value) ~= "boolean" then
+		return
+	end
+
+	content.value = grid:scrollbar_progress()
+
+	local index = self._selected_index
+	local progress = index and grid:get_scrollbar_percentage_by_index(index)
+
+	if type(progress) == "number" then
+		grid:set_scrollbar_progress(progress, true)
+	end
 end)
 
 mod.mmt_tune_table = function (dx, dy)

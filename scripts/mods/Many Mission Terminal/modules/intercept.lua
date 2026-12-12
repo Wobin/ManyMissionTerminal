@@ -20,6 +20,7 @@ local Intercept = {}
 local is_excluded_fn
 local has_exclusions_fn
 local skip_backfill_fn
+local skip_solo_fn
 local event_only_fn
 local forever_fn
 local squad_exempt_fn
@@ -35,6 +36,7 @@ local queue_private
 local queue_reef
 local requeue_at
 local requeue_count = 0
+local stop_after_leave = false
 local unarmed_session
 local rejected_sessions = {}
 local rotation_fn
@@ -242,6 +244,10 @@ local function armed()
 		return true
 	end
 
+	if skip_solo_fn and skip_solo_fn() then
+		return true
+	end
+
 	if event_only_fn and event_only_fn() then
 		return true
 	end
@@ -335,21 +341,75 @@ local function decide(sid)
 			verdict = "SKIP"
 		end
 
-		reject_detail = label
+		local function finish(solo_blocked, others)
+			if solo_blocked then
+				verdict = "SKIP"
+				why = "no other players in the session"
+				label = nil
+			elseif others then
+				why = tostring(why) .. ", " .. tostring(others) .. " other players"
+			end
 
-		log("intercept:%s %s [%s] backfill=%s - %s", verdict, tostring(mission.map),
-			tostring(mission.circumstance), tostring(payload.backfill), tostring(why))
+			reject_detail = label
 
-		if backfill_blocked or event_blocked or excluded then
-			rejected_sessions[sid] = mission_label(mission)
-			reject_reason = backfill_blocked and "intercept_backfill"
-				or event_blocked and "intercept_event_only"
-				or "intercept_skipped"
-			decision = "reject"
-		else
-			decision = "join"
-			requeue_count = 0
+			log("intercept:%s %s [%s] backfill=%s - %s", verdict, tostring(mission.map),
+				tostring(mission.circumstance), tostring(payload.backfill), tostring(why))
+
+			if backfill_blocked or event_blocked or excluded or solo_blocked then
+				rejected_sessions[sid] = mission_label(mission)
+				reject_reason = backfill_blocked and "intercept_backfill"
+					or event_blocked and "intercept_event_only"
+					or excluded and "intercept_skipped"
+					or "intercept_solo"
+				decision = "reject"
+			else
+				decision = "join"
+				requeue_count = 0
+			end
 		end
+
+		local check_solo = verdict == "JOIN" and skip_solo_fn ~= nil and skip_solo_fn()
+
+		if not check_solo then
+			finish(false)
+
+			return
+		end
+
+		gameplay_session:fetch(sid):next(function (data)
+			if session_id ~= sid then
+				return
+			end
+
+			local session = type(data) == "table" and data.session
+			local participants = type(session) == "table" and session.participants
+
+			if type(participants) ~= "table" then
+				log("intercept:session record carried no participants, not checking for other players")
+				finish(false)
+
+				return
+			end
+
+			local count = 0
+
+			for _ in pairs(participants) do
+				count = count + 1
+			end
+
+			local pi = party()
+			local own = 1 + (pi and pi:num_other_members() or 0)
+			local others = count - own
+
+			finish(others <= 0, others)
+		end):catch(function ()
+			if session_id ~= sid then
+				return
+			end
+
+			log("intercept:session record fetch failed, not checking for other players")
+			finish(false)
+		end)
 	end):catch(function (error_data)
 		if session_id ~= sid then
 			return
@@ -361,6 +421,14 @@ local function decide(sid)
 			mod:dump(error_data, "mmt_intercept_fetch_error", 2)
 		end
 	end)
+end
+
+local function cancel_quickest_auto_queue()
+	local quickest = get_mod("quickest_play")
+
+	if quickest and quickest:is_enabled() and type(quickest.cancel_auto_queue) == "function" then
+		quickest.cancel_auto_queue()
+	end
 end
 
 local function do_reject()
@@ -385,6 +453,19 @@ local function do_reject()
 	local search_forever = event_only_fn ~= nil and event_only_fn()
 		or forever_fn ~= nil and forever_fn()
 
+	if not search_forever and requeue_count >= REQUEUE_LIMIT and reject_reason == "intercept_solo" then
+		cancel_quickest_auto_queue()
+		mod:notify(mod:localize("intercept_solo_limit"))
+		pi:leave_party()
+
+		stop_after_leave = true
+		requeue_at = now() + REQUEUE_DELAY
+
+		clear_session()
+
+		return true
+	end
+
 	if not search_forever and requeue_count >= REQUEUE_LIMIT then
 		if notify_skips_fn == nil or notify_skips_fn() then
 			mod:notify(mod:localize("intercept_limit"))
@@ -395,11 +476,7 @@ local function do_reject()
 		return false
 	end
 
-	local quickest = get_mod("quickest_play")
-
-	if quickest and quickest:is_enabled() and type(quickest.cancel_auto_queue) == "function" then
-		quickest.cancel_auto_queue()
-	end
+	cancel_quickest_auto_queue()
 
 	requeue_count = requeue_count + 1
 
@@ -527,6 +604,12 @@ function Intercept.update()
 		return
 	end
 
+	if stop_after_leave then
+		Intercept.cancel()
+
+		return
+	end
+
 	if not queue_code then
 		requeue_at = nil
 
@@ -542,6 +625,7 @@ end
 
 function Intercept.cancel()
 	requeue_at = nil
+	stop_after_leave = false
 	queue_code = nil
 	queue_private = nil
 	queue_reef = nil
@@ -583,6 +667,7 @@ function Intercept.debug_state()
 		rejected_sessions = rejected_sessions,
 		has_exclusions = has_exclusions_fn ~= nil and has_exclusions_fn(),
 		skip_backfill = skip_backfill_fn ~= nil and skip_backfill_fn(),
+		skip_solo = skip_solo_fn ~= nil and skip_solo_fn(),
 		event_only = event_only_fn ~= nil and event_only_fn(),
 		follow_filters = forever_fn ~= nil and forever_fn(),
 		squad_exempt = squad_exempt_fn ~= nil and squad_exempt_fn(),
@@ -596,6 +681,7 @@ function Intercept.install(opts)
 	is_excluded_fn = opts.predicate
 	has_exclusions_fn = opts.has_exclusions
 	skip_backfill_fn = opts.skip_backfill
+	skip_solo_fn = opts.skip_solo
 	event_only_fn = opts.event_only
 	forever_fn = opts.search_forever
 	squad_exempt_fn = opts.squad_exempt

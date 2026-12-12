@@ -322,6 +322,18 @@ return {
 		ru = "Сообщать о пропущенных миссиях быстрой игры",
 		["zh-tw"] = "提示已跳過的快速遊戲任務",
 	},
+	intercept_solo = {
+		en = "Skipping {mission} - no other players - searching again",
+		["zh-cn"] = "跳过 {mission} - 没有其他玩家 - 重新搜索",
+		ru = "ПРОПУСК: {mission} - НЕТ ДРУГИХ ИГРОКОВ - НОВЫЙ ПОИСК",
+		["zh-tw"] = "跳過 {mission} - 沒有其他玩家 - 重新搜尋",
+	},
+	intercept_solo_limit = {
+		en = "No mission with other players found - search stopped",
+		["zh-cn"] = "未找到有其他玩家的任务 - 搜索已停止",
+		ru = "МИССИЙ С ДРУГИМИ ИГРОКАМИ НЕ НАЙДЕНО - ПОИСК ОСТАНОВЛЕН",
+		["zh-tw"] = "未找到有其他玩家的任務 - 搜尋已停止",
+	},
 	intercept_backfill = {
 		en = "Skipping {mission} - already in progress - searching again",
 		["zh-cn"] = "跳过 {mission} - 已在进行中 - 重新搜索",

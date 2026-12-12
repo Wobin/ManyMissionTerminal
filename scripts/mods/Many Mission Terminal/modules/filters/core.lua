@@ -19,6 +19,7 @@ local exclusion_state
 local exclusion_total
 local conditions_by_circumstance
 local skip_backfill
+local skip_solo
 local event_only
 local follow_filters
 local squad_exempt
@@ -398,10 +399,24 @@ function Filters.set_squad_exempt(value)
 	mod:set("_squad_exempt", squad_exempt, false)
 end
 
+function Filters.skip_solo()
+	if skip_solo == nil then
+		skip_solo = mod:get("_skip_solo") == true
+	end
+
+	return skip_solo
+end
+
 function Filters.set_skip_backfill(value)
 	skip_backfill = value == true
 
 	mod:set("_skip_backfill", skip_backfill, false)
+end
+
+function Filters.set_skip_solo(value)
+	skip_solo = value == true
+
+	mod:set("_skip_solo", skip_solo, false)
 end
 
 function Filters.passes(mission)
